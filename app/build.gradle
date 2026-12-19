@@ -2,5 +2,6 @@ plugins { id 'com.android.application' }
 android {
     namespace 'com.shine.launcher'
     compileSdk 34
+    signingConfigs { debug { storeFile file('../debug.keystore'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' } }
     defaultConfig { applicationId 'com.shine.launcher'; minSdk 26; targetSdk 34; versionCode 1; versionName '0.1' }
 }

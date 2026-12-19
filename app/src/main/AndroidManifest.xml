@@ -2,7 +2,11 @@
   <queries><intent>
     <action android:name="android.intent.action.MAIN"/>
     <category android:name="android.intent.category.LAUNCHER"/>
-  </intent></queries>
+  </intent>  <intent><action android:name="android.intent.action.DIAL"/></intent>
+    <intent><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="http"/></intent>
+    <intent><action android:name="android.media.action.IMAGE_CAPTURE"/></intent>
+    <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.APP_MESSAGING"/></intent>
+  </queries>
   <application android:label="Shine Launcher">
     <activity android:name=".Main" android:exported="true" android:launchMode="singleTask"
         android:theme="@android:style/Theme.DeviceDefault.Wallpaper.NoTitleBar">
