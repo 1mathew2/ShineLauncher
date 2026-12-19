@@ -21,7 +21,8 @@ public class Main extends Activity {
     LinearLayout strip, dots;
     FrameLayout root, folderLayer;
     HorizontalScrollView pager;
-    int PAGE_W;
+    int PAGE_W, startPage;
+    VelocityTracker vt;
     final List<App> all = new ArrayList<>(), shown = new ArrayList<>(), homeApps = new ArrayList<>();
     LinearLayout home, drawer, dock, recentCard, recentRow;
     EditText search;
@@ -101,7 +102,19 @@ public class Main extends Activity {
         strip = new LinearLayout(this);
         pager.addView(strip, new FrameLayout.LayoutParams(-2, -1));
         pager.setOnTouchListener((v, e) -> {
-            if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) pager.post(this::snap);
+            int act = e.getAction();
+            if (act == MotionEvent.ACTION_DOWN) {
+                if (vt != null) vt.recycle();
+                vt = VelocityTracker.obtain();
+                startPage = Math.round(pager.getScrollX() / (float) PAGE_W);
+            }
+            if (vt != null) vt.addMovement(e);
+            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                float vx = 0;
+                if (vt != null) { vt.computeCurrentVelocity(1000); vx = vt.getXVelocity(); vt.recycle(); vt = null; }
+                final float fv = vx;
+                pager.post(() -> snap(fv));
+            }
             return false;
         });
         pager.setOnScrollChangeListener((v, x, y, ox, oy) -> updateDots());
@@ -262,10 +275,13 @@ public class Main extends Activity {
         empty.setVisibility(homeItems.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
-    void snap() {
-        int p = Math.round(pager.getScrollX() / (float) PAGE_W);
-        p = Math.max(0, Math.min(p, strip.getChildCount() - 1));
-        pager.smoothScrollTo(p * PAGE_W, 0);
+    void snap(float vx) {
+        float delta = pager.getScrollX() - startPage * (float) PAGE_W;
+        int t = startPage;
+        if (vx < -300 || delta > PAGE_W * 0.12f) t = startPage + 1;
+        else if (vx > 300 || delta < -PAGE_W * 0.12f) t = startPage - 1;
+        t = Math.max(0, Math.min(t, strip.getChildCount() - 1));
+        pager.smoothScrollTo(t * PAGE_W, 0);
     }
 
     void updateDots() {
@@ -523,9 +539,9 @@ public class Main extends Activity {
         }
         Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         rim.setStyle(Paint.Style.STROKE);
-        rim.setStrokeWidth(dp(1) * 1.2f);
+        rim.setStrokeWidth(dp(1) * 1.6f);
         rim.setShader(new LinearGradient(0, 0, 0, n,
-                new int[]{0x66FFFFFF, 0x08FFFFFF, 0x55000000}, null, Shader.TileMode.CLAMP));
+                new int[]{0xAAFFFFFF, 0x22FFFFFF, 0x66000000}, null, Shader.TileMode.CLAMP));
         c.drawPath(shape, rim);
         c.restore();
         return new BitmapDrawable(getResources(), out);
