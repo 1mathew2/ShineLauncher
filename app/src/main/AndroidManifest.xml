@@ -8,7 +8,7 @@
     <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.APP_MESSAGING"/></intent>
   </queries>
   <application android:label="Shine Launcher">
-    <activity android:name=".Main" android:exported="true" android:launchMode="singleTask"
+    <activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
         android:theme="@android:style/Theme.DeviceDefault.Wallpaper.NoTitleBar">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>

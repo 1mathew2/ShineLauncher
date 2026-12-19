@@ -31,37 +31,32 @@ public class Main extends Activity {
         return g;
     }
 
+    int ICON, PAD;
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        ICON = (int) (getResources().getDisplayMetrics().widthPixels * 0.16f);
+        PAD = ICON / 12;
         FrameLayout root = new FrameLayout(this);
         root.setFitsSystemWindows(true);
 
         home = column();
-        home.setPadding(dp(16), dp(24), dp(16), dp(12));
-        TextClock clock = new TextClock(this);
-        clock.setFormat24Hour("HH:mm"); clock.setFormat12Hour("h:mm");
-        clock.setTextSize(58); clock.setTextColor(0xFF2B95FF); clock.setGravity(Gravity.CENTER);
-        home.addView(clock);
-        TextClock date = new TextClock(this);
-        date.setFormat24Hour("EEEE, d MMMM"); date.setFormat12Hour("EEEE, d MMMM");
-        date.setTextSize(15); date.setTextColor(0xCCFFFFFF); date.setGravity(Gravity.CENTER);
-        home.addView(date);
-
-        TextView bar = label("Search apps");
-        bar.setTextSize(15); bar.setTextColor(0xCCFFFFFF);
-        bar.setBackground(pill(0x33FFFFFF, 26));
-        bar.setPadding(dp(20), dp(14), dp(20), dp(14));
+        home.setPadding(dp(14), dp(14), dp(14), dp(10));
+        TextView bar = label("Search");
+        bar.setTextSize(16); bar.setTextColor(0xAAFFFFFF);
+        bar.setBackground(pill(0xAA3A3A3E, 40));
+        bar.setPadding(dp(24), dp(16), dp(24), dp(16));
         bar.setGravity(Gravity.START);
         bar.setOnClickListener(v -> showDrawer(true));
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, -2);
-        bp.topMargin = dp(24); bp.bottomMargin = dp(16);
+        bp.setMargins(dp(8), dp(4), dp(8), dp(20));
         home.addView(bar, bp);
 
         empty = label("Long-press an app in All apps to add it here");
         empty.setTextSize(13); empty.setTextColor(0x99FFFFFF);
         home.addView(empty);
         GridView hg = new GridView(this);
-        hg.setNumColumns(4); hg.setVerticalSpacing(dp(14));
+        hg.setNumColumns(4); hg.setVerticalSpacing(dp(20));
         homeAdapter = new BaseAdapter() {
             public int getCount() { return homeApps.size(); }
             public Object getItem(int i) { return homeApps.get(i); }
@@ -72,25 +67,14 @@ public class Main extends Activity {
         home.addView(hg, new LinearLayout.LayoutParams(-1, 0, 1));
 
         dock = new LinearLayout(this);
-        dock.setBackground(pill(0x33FFFFFF, 30));
-        dock.setPadding(dp(8), dp(8), dp(8), dp(4));
-        LinearLayout.LayoutParams dp2 = new LinearLayout.LayoutParams(-1, -2);
-        dp2.topMargin = dp(8);
-        home.addView(dock, dp2);
+        dock.setPadding(0, dp(8), 0, dp(4));
+        home.addView(dock, new LinearLayout.LayoutParams(-1, -2));
 
         drawer = column();
-        drawer.setBackgroundColor(0xF0101218);
-        drawer.setPadding(dp(14), dp(12), dp(14), 0);
-        search = new EditText(this);
-        search.setHint("Search apps"); search.setSingleLine();
-        search.setTextColor(Color.WHITE); search.setHintTextColor(0x88FFFFFF);
-        search.setBackground(pill(0x26FFFFFF, 26));
-        search.setPadding(dp(20), dp(12), dp(20), dp(12));
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2);
-        sp.bottomMargin = dp(14);
-        drawer.addView(search, sp);
+        drawer.setBackgroundColor(0xFF16171B);
+        drawer.setPadding(dp(14), dp(24), dp(14), dp(10));
         GridView grid = new GridView(this);
-        grid.setNumColumns(4); grid.setVerticalSpacing(dp(14));
+        grid.setNumColumns(4); grid.setVerticalSpacing(dp(20));
         adapter = new BaseAdapter() {
             public int getCount() { return shown.size(); }
             public Object getItem(int i) { return shown.get(i); }
@@ -99,6 +83,16 @@ public class Main extends Activity {
         };
         grid.setAdapter(adapter);
         drawer.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+        search = new EditText(this);
+        search.setHint("Search"); search.setSingleLine();
+        search.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        search.setTextSize(18);
+        search.setTextColor(Color.WHITE); search.setHintTextColor(0xBBFFFFFF);
+        search.setBackground(pill(0xFF38393E, 40));
+        search.setPadding(dp(28), dp(14), dp(28), dp(14));
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2);
+        sp.setMargins(dp(40), dp(10), dp(40), dp(6));
+        drawer.addView(search, sp);
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int c, int d) {}
             public void onTextChanged(CharSequence s, int a, int c, int d) { filter(); }
@@ -130,13 +124,17 @@ public class Main extends Activity {
     TextView label(String s) {
         TextView t = new TextView(this);
         t.setText(s); t.setTextColor(Color.WHITE); t.setGravity(Gravity.CENTER);
-        t.setTextSize(11); t.setSingleLine(); t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setTextSize(13); t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); t.setSingleLine(); t.setEllipsize(TextUtils.TruncateAt.END);
         return t;
     }
 
     void showDrawer(boolean on) {
-        drawer.setVisibility(on ? View.VISIBLE : View.GONE);
         home.setVisibility(on ? View.GONE : View.VISIBLE);
+        drawer.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (on) {
+            drawer.setAlpha(0f); drawer.setTranslationY(dp(60));
+            drawer.animate().alpha(1f).translationY(0).setDuration(220).start();
+        }
         if (!on) search.setText("");
     }
 
@@ -203,10 +201,10 @@ public class Main extends Activity {
     View tile(App a, boolean named) {
         LinearLayout t = column();
         t.setGravity(Gravity.CENTER);
-        t.setPadding(0, dp(2), 0, dp(4));
+        t.setPadding(0, 0, 0, dp(2));
         ImageView i = new ImageView(this);
         i.setImageDrawable(a.icon);
-        t.addView(i, new LinearLayout.LayoutParams(dp(54), dp(54)));
+        t.addView(i, new LinearLayout.LayoutParams(ICON + 2 * PAD, ICON + 2 * PAD));
         if (named) {
             TextView l = label(a.name);
             l.setPadding(dp(2), dp(4), dp(2), 0);
@@ -229,10 +227,21 @@ public class Main extends Activity {
         return t;
     }
 
+    boolean light(Drawable bg) {
+        if (bg == null) return false;
+        Bitmap b = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+        bg.setBounds(0, 0, 8, 8);
+        bg.draw(new Canvas(b));
+        int p = b.getPixel(4, 4);
+        double lum = 0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p);
+        return Color.alpha(p) > 200 && lum > 235;
+    }
+
     Drawable shine(Drawable d) {
-        int n = dp(58);
-        Bitmap out = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
+        int n = ICON, pad = PAD, tot = n + 2 * pad;
+        Bitmap out = Bitmap.createBitmap(tot, tot, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
+        c.translate(pad, pad);
         Path shape = new Path();
         for (int k = 0; k < 360; k++) {
             double t = Math.toRadians(k), cs = Math.cos(t), sn = Math.sin(t);
@@ -241,19 +250,24 @@ public class Main extends Activity {
             if (k == 0) shape.moveTo(x, y); else shape.lineTo(x, y);
         }
         shape.close();
+        Paint sh = new Paint(Paint.ANTI_ALIAS_FLAG);
+        sh.setColor(0xFF000000);
+        sh.setShadowLayer(pad * 0.8f, 0, pad * 0.4f, 0x66000000);
+        c.drawPath(shape, sh);
         c.save();
         c.clipPath(shape);
+        Paint tile = new Paint();
+        tile.setShader(new LinearGradient(0, 0, 0, n, 0xFFEFEFF2, 0xFFD2D3D8, Shader.TileMode.CLAMP));
         if (d instanceof AdaptiveIconDrawable) {
             AdaptiveIconDrawable a = (AdaptiveIconDrawable) d;
+            Drawable bg = a.getBackground(), fg = a.getForeground();
             int e = n / 4;
-            for (Drawable layer : new Drawable[]{a.getBackground(), a.getForeground()}) {
-                if (layer == null) continue;
-                layer.setBounds(-e, -e, n + e, n + e);
-                layer.draw(c);
-            }
+            if (light(bg)) c.drawRect(0, 0, n, n, tile);
+            else if (bg != null) { bg.setBounds(-e, -e, n + e, n + e); bg.draw(c); }
+            if (fg != null) { fg.setBounds(-e, -e, n + e, n + e); fg.draw(c); }
         } else {
-            c.drawColor(0xFFE6E6E8);
-            d.setBounds(n / 10, n / 10, n * 9 / 10, n * 9 / 10);
+            c.drawRect(0, 0, n, n, tile);
+            d.setBounds(n * 14 / 100, n * 14 / 100, n * 86 / 100, n * 86 / 100);
             d.draw(c);
         }
         Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
