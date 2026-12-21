@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.*;
 import android.content.pm.*;
+import android.content.res.Resources;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.net.Uri;
@@ -15,13 +16,27 @@ import android.widget.*;
 import java.util.*;
 
 public class Main extends Activity {
-    static class App { String name, id, pkg; Intent open; Drawable icon; }
+    static class App { String name, id, pkg; long installed; int uses; Intent open; Drawable icon; }
     static class Folder { String name; List<String> ids = new ArrayList<>(); }
     final List<Object> homeItems = new ArrayList<>();
     LinearLayout strip, dots;
     FrameLayout root, folderLayer;
     HorizontalScrollView pager;
-    int PAGE_W, startPage;
+    int PAGE_W, startPage, page;
+    GridView hg;
+    TextView bar;
+    GestureDetector gd;
+    ScaleGestureDetector sgd;
+    final Map<String, String> packMap = new HashMap<>();
+    Resources packRes;
+    String packPkg = "";
+    Drawable pBack, pMask, pUpon;
+    float pScale = 1f;
+    FrameLayout settingsLayer;
+    final Map<String, Drawable> cache = new HashMap<>();
+    final BroadcastReceiver pkgs = new BroadcastReceiver() {
+        public void onReceive(Context c, Intent i) { cache.clear(); loadPack(); load(); }
+    };
     VelocityTracker vt;
     final List<App> all = new ArrayList<>(), shown = new ArrayList<>(), homeApps = new ArrayList<>();
     LinearLayout home, drawer, dock, recentCard, recentRow;
@@ -42,7 +57,7 @@ public class Main extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        ICON = (int) (getResources().getDisplayMetrics().widthPixels * 0.16f);
+        ICON = (int) (getResources().getDisplayMetrics().widthPixels * ci("iconpct", 16) / 100f);
         PAD = ICON / 12;
         root = new FrameLayout(this);
         PAGE_W = getResources().getDisplayMetrics().widthPixels - dp(28);
@@ -50,7 +65,7 @@ public class Main extends Activity {
 
         home = column();
         home.setPadding(dp(14), dp(14), dp(14), dp(10));
-        TextView bar = label("Search");
+        bar = label("Search");
         bar.setTextSize(15); bar.setElevation(dp(6)); bar.setTextColor(0xAAFFFFFF);
         bar.setBackground(pill(0xAA3A3A3E, 40));
         bar.setPadding(dp(24), dp(16), dp(24), dp(16));
@@ -63,8 +78,8 @@ public class Main extends Activity {
         empty = label("Long-press an app in All apps to add it here");
         empty.setTextSize(13); empty.setTextColor(0x99FFFFFF);
         home.addView(empty);
-        GridView hg = new GridView(this);
-        hg.setNumColumns(4); hg.setVerticalSpacing(dp(20));
+        hg = new GridView(this);
+        hg.setNumColumns(ci("cols", 4)); hg.setVerticalSpacing(dp(20));
         homeAdapter = new BaseAdapter() {
             public int getCount() { return homeItems.size(); }
             public Object getItem(int i) { return homeItems.get(i); }
@@ -76,6 +91,9 @@ public class Main extends Activity {
         };
         hg.setAdapter(homeAdapter);
         home.addView(hg, new LinearLayout.LayoutParams(-1, 0, 1));
+        View.OnLongClickListener open = v -> { openSettings(); return true; };
+        hg.setOnLongClickListener(open); home.setOnLongClickListener(open);
+        bar.setOnLongClickListener(open); empty.setOnLongClickListener(open);
 
         dock = new LinearLayout(this);
         dock.setPadding(0, dp(8), 0, dp(4));
@@ -101,22 +119,6 @@ public class Main extends Activity {
         pager.setFillViewport(true);
         strip = new LinearLayout(this);
         pager.addView(strip, new FrameLayout.LayoutParams(-2, -1));
-        pager.setOnTouchListener((v, e) -> {
-            int act = e.getAction();
-            if (act == MotionEvent.ACTION_DOWN) {
-                if (vt != null) vt.recycle();
-                vt = VelocityTracker.obtain();
-                startPage = Math.round(pager.getScrollX() / (float) PAGE_W);
-            }
-            if (vt != null) vt.addMovement(e);
-            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
-                float vx = 0;
-                if (vt != null) { vt.computeCurrentVelocity(1000); vx = vt.getXVelocity(); vt.recycle(); vt = null; }
-                final float fv = vx;
-                pager.post(() -> snap(fv));
-            }
-            return false;
-        });
         pager.setOnScrollChangeListener((v, x, y, ox, oy) -> updateDots());
         drawer.addView(pager, new LinearLayout.LayoutParams(-1, 0, 1));
         dots = new LinearLayout(this);
@@ -140,14 +142,52 @@ public class Main extends Activity {
 
         root.addView(home); root.addView(drawer);
         setContentView(root);
+        IntentFilter pf = new IntentFilter();
+        pf.addAction(Intent.ACTION_PACKAGE_ADDED); pf.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        pf.addAction(Intent.ACTION_PACKAGE_REPLACED); pf.addDataScheme("package");
+        registerReceiver(pkgs, pf);
+        gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDoubleTap(MotionEvent e) { act(ci("gdouble", 0)); return true; }
+            @Override public boolean onFling(MotionEvent a, MotionEvent b, float vx, float vy) {
+                if (a != null && b != null && vy > 1500 && Math.abs(vy) > Math.abs(vx) * 2 && b.getY() - a.getY() > dp(100)) {
+                    act(ci("gdown", 1)); return true;
+                }
+                return false;
+            }
+        });
+        sgd = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override public void onScaleEnd(ScaleGestureDetector d) { if (d.getScaleFactor() < 0.85f) act(ci("gpinch", 0)); }
+        });
+        loadPack();
+        styleChrome();
         showDrawer(false);
     }
 
+    @Override protected void onDestroy() { super.onDestroy(); unregisterReceiver(pkgs); }
+
     @Override protected void onResume() { super.onResume(); load(); }
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); closeFolder(); showDrawer(false); }
-    @Override public void onBackPressed() { if (folderLayer != null) closeFolder(); else showDrawer(false); }
+    @Override public void onBackPressed() { if (settingsLayer != null) closeSettings(); else if (folderLayer != null) closeFolder(); else showDrawer(false); }
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        if (drawer.getVisibility() == View.VISIBLE) {
+            int act = e.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                if (vt != null) vt.recycle();
+                vt = VelocityTracker.obtain();
+                startPage = page;
+            }
+            if (vt != null) vt.addMovement(e);
+            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                float vx = 0;
+                if (vt != null) { vt.computeCurrentVelocity(1000); vx = vt.getXVelocity(); vt.recycle(); vt = null; }
+                final float fv = vx;
+                pager.post(() -> snap(fv));
+            }
+        }
+        if (home.getVisibility() == View.VISIBLE && folderLayer == null && settingsLayer == null) {
+            gd.onTouchEvent(e); sgd.onTouchEvent(e);
+        }
         if (e.getAction() == MotionEvent.ACTION_DOWN) downY = e.getY();
         if (e.getAction() == MotionEvent.ACTION_UP && home.getVisibility() == View.VISIBLE
                 && downY - e.getY() > dp(90)) { showDrawer(true); return true; }
@@ -162,18 +202,19 @@ public class Main extends Activity {
 
     TextView label(String s) {
         TextView t = new TextView(this);
-        t.setText(s); t.setTextColor(Color.WHITE); t.setGravity(Gravity.CENTER);
-        t.setTextSize(12); t.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL)); t.setSingleLine(); t.setEllipsize(TextUtils.TruncateAt.END);
+        int[] pal = {0xFFFFFFFF, 0xFF7DB8FF, 0xFFFFD54F, 0xFFBDBDBD};
+        String[] fam = {"sans-serif", "serif", "monospace", "casual", "sans-serif-condensed"};
+        t.setText(s); t.setGravity(Gravity.CENTER);
+        t.setTextColor(pal[Math.min(ci("lcolor", 0), 3)]);
+        t.setTextSize(12);
+        t.setTypeface(Typeface.create(fam[Math.min(ci("font", 0), 4)], cb("lbold", false) ? Typeface.BOLD : Typeface.NORMAL)); t.setSingleLine(); t.setEllipsize(TextUtils.TruncateAt.END);
         return t;
     }
 
     void showDrawer(boolean on) {
         home.setVisibility(on ? View.GONE : View.VISIBLE);
         drawer.setVisibility(on ? View.VISIBLE : View.GONE);
-        if (on) {
-            drawer.setAlpha(0f); drawer.setTranslationY(dp(60));
-            drawer.animate().alpha(1f).translationY(0).setDuration(220).start();
-        }
+        if (on) animateIn(drawer);
         if (!on) search.setText("");
     }
 
@@ -189,10 +230,18 @@ public class Main extends Activity {
             a.pkg = r.activityInfo.packageName;
             a.name = r.loadLabel(pm).toString();
             a.open = new Intent(q).setComponent(c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            a.icon = shine(raw(pm, r));
+            Drawable ic = cache.get(a.id);
+            if (ic == null) { ic = shine(raw(pm, r), a.id); cache.put(a.id, ic); }
+            a.icon = ic;
+            try { a.installed = pm.getPackageInfo(a.pkg, 0).firstInstallTime; } catch (Exception e) { }
+            a.uses = getSharedPreferences("usage", 0).getInt(a.id, 0);
             all.add(a);
         }
-        all.sort((x, y) -> x.name.compareToIgnoreCase(y.name));
+        final int so = ci("sort", 0);
+        all.sort((x, y) -> {
+            int c = so == 1 ? Integer.compare(y.uses, x.uses) : so == 2 ? Long.compare(y.installed, x.installed) : 0;
+            return c != 0 ? c : x.name.compareToIgnoreCase(y.name);
+        });
         defaults();
         filter();
         refresh();
@@ -210,7 +259,15 @@ public class Main extends Activity {
         return r.loadIcon(pm);
     }
 
+    boolean placed(App a) {
+        if (get("home").contains(a.id) || get("dock").contains(a.id)) return true;
+        for (Folder f : folders()) if (f.ids.contains(a.id)) return true;
+        return false;
+    }
+
     void record(App a) {
+        SharedPreferences u = getSharedPreferences("usage", 0);
+        u.edit().putInt(a.id, u.getInt(a.id, 0) + 1).apply();
         List<String> l = new ArrayList<>(Arrays.asList(getPreferences(0).getString("recent", "").split(",")));
         l.remove(a.id); l.remove("");
         l.add(0, a.id);
@@ -231,7 +288,7 @@ public class Main extends Activity {
             if (n == 4) break;
         }
         for (int k = n; k < 4 && n > 0; k++) recentRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        recentCard.setVisibility(n > 0 && search.getText().length() == 0 ? View.VISIBLE : View.GONE);
+        recentCard.setVisibility(cb("recents", true) && n > 0 && search.getText().length() == 0 ? View.VISIBLE : View.GONE);
     }
 
     void defaults() {
@@ -254,7 +311,8 @@ public class Main extends Activity {
     void filter() {
         String s = search.getText().toString().toLowerCase();
         shown.clear();
-        for (App a : all) if (a.name.toLowerCase().contains(s)) shown.add(a);
+        Set<String> hid = cfg().getStringSet("hidden", new HashSet<String>());
+        for (App a : all) if (a.name.toLowerCase().contains(s) && !hid.contains(a.id)) shown.add(a);
         buildPages();
         fillRecents();
     }
@@ -267,12 +325,284 @@ public class Main extends Activity {
         homeApps.clear(); homeItems.clear();
         dock.removeAllViews();
         homeItems.addAll(folders());
-        for (App a : all) {
+        List<App> named = new ArrayList<>(all);
+        named.sort((x, y) -> x.name.compareToIgnoreCase(y.name));
+        for (App a : named) {
             if (h.contains(a.id)) { homeApps.add(a); homeItems.add(a); }
             if (d.contains(a.id)) dock.addView(tile(a, false), new LinearLayout.LayoutParams(0, -2, 1));
         }
         homeAdapter.notifyDataSetChanged();
         empty.setVisibility(homeItems.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    SharedPreferences cfg() { return getSharedPreferences("cfg", 0); }
+    int ci(String k, int d) { return cfg().getInt(k, d); }
+    boolean cb(String k, boolean d) { return cfg().getBoolean(k, d); }
+
+    void applySettings() {
+        ICON = (int) (getResources().getDisplayMetrics().widthPixels * ci("iconpct", 16) / 100f);
+        PAD = ICON / 12;
+        cache.clear();
+        hg.setNumColumns(ci("cols", 4));
+        loadPack();
+        styleChrome();
+        load();
+    }
+
+    void closeSettings() {
+        if (settingsLayer != null) { root.removeView(settingsLayer); settingsLayer = null; }
+    }
+
+    View seek(String name, String key, int min, int max, int def, String unit) {
+        LinearLayout r = column();
+        r.setPadding(0, dp(10), 0, dp(10));
+        TextView t = label(name + ": " + ci(key, def) + unit);
+        t.setTextColor(Color.WHITE); t.setGravity(Gravity.START); t.setTextSize(15);
+        SeekBar b = new SeekBar(this);
+        b.setMax(max - min); b.setProgress(ci(key, def) - min);
+        b.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar sb, int p, boolean u) { t.setText(name + ": " + (p + min) + unit); }
+            public void onStartTrackingTouch(SeekBar sb) {}
+            public void onStopTrackingTouch(SeekBar sb) { cfg().edit().putInt(key, sb.getProgress() + min).apply(); applySettings(); }
+        });
+        r.addView(t); r.addView(b);
+        return r;
+    }
+
+    View toggle(String name, String key, boolean def) {
+        Switch sw = new Switch(this);
+        sw.setText(name); sw.setTextColor(Color.WHITE); sw.setTextSize(15);
+        sw.setPadding(0, dp(12), 0, dp(12));
+        sw.setChecked(cb(key, def));
+        sw.setOnCheckedChangeListener((v, c) -> {
+            cfg().edit().putBoolean(key, c).apply();
+            applySettings();
+            if (GestureService.inst != null) GestureService.inst.rebuild();
+        });
+        return sw;
+    }
+
+    View header(String t0) {
+        TextView t = label(t0);
+        t.setTextColor(0xFF2B95FF); t.setTextSize(13); t.setGravity(Gravity.START);
+        t.setPadding(0, dp(22), 0, dp(4));
+        return t;
+    }
+
+    View action(String name, Runnable r) {
+        TextView t = label(name);
+        t.setTextColor(Color.WHITE); t.setTextSize(15); t.setGravity(Gravity.START);
+        t.setPadding(0, dp(14), 0, dp(14));
+        t.setOnClickListener(v -> r.run());
+        return t;
+    }
+
+    View choice(String name, String key, String[] opts, int def) {
+        TextView t = label(name + ": " + opts[Math.min(ci(key, def), opts.length - 1)]);
+        t.setTextColor(Color.WHITE); t.setTextSize(15); t.setGravity(Gravity.START);
+        t.setPadding(0, dp(14), 0, dp(14));
+        t.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(name).setItems(opts, (d, w) -> {
+            cfg().edit().putInt(key, w).apply();
+            t.setText(name + ": " + opts[w]);
+            applySettings();
+        }).show());
+        return t;
+    }
+
+    void openHidden() {
+        List<App> list = new ArrayList<>(all);
+        list.sort((x, y) -> x.name.compareToIgnoreCase(y.name));
+        Set<String> hid = new HashSet<>(cfg().getStringSet("hidden", new HashSet<String>()));
+        String[] names = new String[list.size()];
+        boolean[] on = new boolean[list.size()];
+        for (int i = 0; i < names.length; i++) { names[i] = list.get(i).name; on[i] = hid.contains(list.get(i).id); }
+        new AlertDialog.Builder(this).setTitle("Hide from drawer")
+            .setMultiChoiceItems(names, on, (d, w, c) -> on[w] = c)
+            .setPositiveButton("Save", (d, w) -> {
+                Set<String> out = new HashSet<>();
+                for (int i = 0; i < on.length; i++) if (on[i]) out.add(list.get(i).id);
+                cfg().edit().putStringSet("hidden", out).apply();
+                filter();
+            }).setNegativeButton("Cancel", null).show();
+    }
+
+    void openPacks() {
+        PackageManager pm = getPackageManager();
+        String[] acts = {"org.adw.launcher.THEMES", "com.novalauncher.THEME", "org.adw.launcher.icons.ACTION_PICK_ICON", "com.gau.go.launcherex.theme"};
+        Map<String, String> found = new LinkedHashMap<>();
+        for (String a : acts) for (ResolveInfo r : pm.queryIntentActivities(new Intent(a), 0))
+            found.put(r.activityInfo.packageName, r.loadLabel(pm).toString());
+        List<String> pk = new ArrayList<>(), nm = new ArrayList<>();
+        pk.add(""); nm.add("None (Shine look)");
+        for (Map.Entry<String, String> en : found.entrySet()) { pk.add(en.getKey()); nm.add(en.getValue()); }
+        new AlertDialog.Builder(this).setTitle("Icon pack")
+            .setItems(nm.toArray(new String[0]), (d, w) -> {
+                cfg().edit().putString("pack", pk.get(w)).apply();
+                applySettings();
+            }).show();
+    }
+
+    void loadPack() {
+        packMap.clear(); packRes = null; pBack = null; pMask = null; pUpon = null; pScale = 1f;
+        packPkg = cfg().getString("pack", "");
+        if (packPkg.isEmpty()) return;
+        try {
+            packRes = getPackageManager().getResourcesForApplication(packPkg);
+            org.xmlpull.v1.XmlPullParser xp;
+            int id = packRes.getIdentifier("appfilter", "xml", packPkg);
+            if (id != 0) xp = packRes.getXml(id);
+            else {
+                xp = android.util.Xml.newPullParser();
+                xp.setInput(packRes.getAssets().open("appfilter.xml"), "utf-8");
+            }
+            int ev;
+            while ((ev = xp.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                if (ev != org.xmlpull.v1.XmlPullParser.START_TAG) continue;
+                String n = xp.getName();
+                if (n.equals("item")) {
+                    String comp = xp.getAttributeValue(null, "component"), dr = xp.getAttributeValue(null, "drawable");
+                    if (comp != null && dr != null) packMap.put(comp, dr);
+                } else if (n.equals("iconback")) pBack = packDrawable(xp.getAttributeValue(null, "img1"));
+                else if (n.equals("iconmask")) pMask = packDrawable(xp.getAttributeValue(null, "img1"));
+                else if (n.equals("iconupon")) pUpon = packDrawable(xp.getAttributeValue(null, "img1"));
+                else if (n.equals("scale")) {
+                    try { pScale = Float.parseFloat(xp.getAttributeValue(null, "factor")); } catch (Exception e) { }
+                }
+            }
+        } catch (Exception e) { packRes = null; }
+    }
+
+    Drawable packDrawable(String name) {
+        if (name == null || packRes == null) return null;
+        try {
+            int id = packRes.getIdentifier(name, "drawable", packPkg);
+            return id == 0 ? null : packRes.getDrawableForDensity(id, 640, null);
+        } catch (Exception e) { return null; }
+    }
+
+    Bitmap bmp(Drawable dr, int sz) {
+        Bitmap b = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888);
+        dr.setBounds(0, 0, sz, sz);
+        dr.draw(new Canvas(b));
+        return b;
+    }
+
+    Drawable packIcon(Drawable d, String id) {
+        int n = ICON, pad = PAD;
+        Bitmap out = Bitmap.createBitmap(n + 2 * pad, n + 3 * pad, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        String dn = packMap.get("ComponentInfo{" + id + "}");
+        Drawable pd = dn == null ? null : packDrawable(dn);
+        if (pd != null) {
+            c.drawBitmap(bmp(pd, n), pad, pad, null);
+            return new BitmapDrawable(getResources(), out);
+        }
+        if (pBack == null && pMask == null && pUpon == null) return null;
+        Bitmap ib = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
+        Canvas k = new Canvas(ib);
+        if (pBack != null) { pBack.setBounds(0, 0, n, n); pBack.draw(k); }
+        Bitmap fg = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
+        int m = (int) (n * (1 - pScale) / 2);
+        d.setBounds(m, m, n - m, n - m);
+        d.draw(new Canvas(fg));
+        if (pMask != null) {
+            Paint mp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            mp.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
+            new Canvas(fg).drawBitmap(bmp(pMask, n), 0, 0, mp);
+        }
+        k.drawBitmap(fg, 0, 0, null);
+        if (pUpon != null) { pUpon.setBounds(0, 0, n, n); pUpon.draw(k); }
+        c.drawBitmap(ib, pad, pad, null);
+        return new BitmapDrawable(getResources(), out);
+    }
+
+    void openSettings() {
+        if (settingsLayer != null) return;
+        closeFolder();
+        settingsLayer = new FrameLayout(this);
+        settingsLayer.setBackgroundColor(0xF0101218);
+        settingsLayer.setClickable(true);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = column();
+        col.setPadding(dp(22), dp(28), dp(22), dp(28));
+        TextView title = label("Launcher settings");
+        title.setTextSize(26); title.setGravity(Gravity.START); title.setPadding(0, 0, 0, dp(16));
+        col.addView(title);
+        col.addView(header("ICONS"));
+        col.addView(seek("Icon size", "iconpct", 12, 20, 16, "%"));
+        col.addView(seek("Roundness", "round", 50, 100, 62, ""));
+        col.addView(seek("Shine strength", "shine", 0, 150, 100, "%"));
+        col.addView(seek("Shadow depth", "shadow", 0, 200, 100, "%"));
+        col.addView(toggle("Grey tile for light icons", "gtile", true));
+        col.addView(action("Icon pack...", () -> openPacks()));
+        col.addView(header("TEXT"));
+        col.addView(seek("Label size", "lsp", 9, 16, 12, "sp"));
+        col.addView(toggle("Show app labels", "labels", true));
+        col.addView(toggle("Bold labels", "lbold", false));
+        col.addView(choice("Label colour", "lcolor", new String[]{"White", "Blue", "Yellow", "Grey"}, 0));
+        col.addView(choice("Font", "font", new String[]{"Default", "Serif", "Mono", "Casual", "Condensed"}, 0));
+        col.addView(header("LAYOUT"));
+        col.addView(seek("Columns", "cols", 3, 6, 4, ""));
+        col.addView(seek("Drawer rows", "rows", 4, 7, 5, ""));
+        col.addView(seek("Dock icons", "dockn", 3, 6, 4, ""));
+        col.addView(toggle("Search bar on home", "homesearch", true));
+        col.addView(toggle("Dock background", "dockbg", false));
+        col.addView(toggle("Lock home layout", "lock", false));
+        col.addView(header("DRAWER"));
+        col.addView(choice("Sort", "sort", new String[]{"A to Z", "Most used", "Newest first"}, 0));
+        col.addView(toggle("Recent apps", "recents", true));
+        col.addView(action("Hidden apps...", () -> openHidden()));
+        col.addView(header("ANIMATION"));
+        col.addView(choice("Style", "anim", new String[]{"Slide up", "Fade", "Zoom", "None"}, 0));
+        col.addView(seek("Speed (ms)", "aspeed", 100, 500, 220, ""));
+        col.addView(toggle("Press bounce", "bounce", true));
+        col.addView(header("GESTURES"));
+        String[] acts = {"Nothing", "Notification panel", "App drawer", "Launcher settings", "Lock screen (needs access)", "Recent apps (needs access)"};
+        col.addView(choice("Swipe down", "gdown", acts, 1));
+        col.addView(choice("Double tap", "gdouble", acts, 0));
+        col.addView(choice("Pinch in", "gpinch", acts, 0));
+        col.addView(action("Turn on system gestures (Accessibility)...", () -> startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+        col.addView(toggle("Swipe up from bottom: Home / hold: Recents", "sgbottom", true));
+        col.addView(toggle("Swipe from screen edges: Back", "sgback", true));
+        Button reset = new Button(this);
+        reset.setText("Reset to Samsung look");
+        reset.setOnClickListener(v -> { cfg().edit().clear().apply(); applySettings(); closeSettings(); });
+        col.addView(reset);
+        Button done = new Button(this);
+        done.setText("Done");
+        done.setOnClickListener(v -> closeSettings());
+        col.addView(done);
+        sv.addView(col);
+        settingsLayer.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(settingsLayer);
+    }
+
+    void animateIn(View v) {
+        int st = ci("anim", 0), ms = ci("aspeed", 220);
+        v.animate().cancel();
+        v.setAlpha(1f); v.setTranslationY(0); v.setScaleX(1f); v.setScaleY(1f);
+        if (st == 3) return;
+        v.setAlpha(0f);
+        if (st == 0) v.setTranslationY(dp(60));
+        if (st == 2) { v.setScaleX(.92f); v.setScaleY(.92f); }
+        v.animate().alpha(1f).translationY(0).scaleX(1f).scaleY(1f).setDuration(ms).start();
+    }
+
+    void styleChrome() {
+        bar.setVisibility(cb("homesearch", true) ? View.VISIBLE : View.GONE);
+        dock.setBackground(cb("dockbg", false) ? pill(0x33FFFFFF, 30) : null);
+    }
+
+    void act(int a) {
+        if (a == 1) {
+            try { Class.forName("android.app.StatusBarManager").getMethod("expandNotificationsPanel").invoke(getSystemService("statusbar")); }
+            catch (Exception e) { Toast.makeText(this, "Could not open notifications", Toast.LENGTH_SHORT).show(); }
+        } else if (a == 2) showDrawer(true);
+        else if (a == 3) openSettings();
+        else if (a == 4 || a == 5) {
+            if (GestureService.inst != null) GestureService.inst.global(a == 4 ? android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN : android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS);
+            else Toast.makeText(this, "Turn on Shine gestures in Accessibility first", Toast.LENGTH_LONG).show();
+        }
     }
 
     void snap(float vx) {
@@ -281,6 +611,7 @@ public class Main extends Activity {
         if (vx < -300 || delta > PAGE_W * 0.12f) t = startPage + 1;
         else if (vx > 300 || delta < -PAGE_W * 0.12f) t = startPage - 1;
         t = Math.max(0, Math.min(t, strip.getChildCount() - 1));
+        page = t;
         pager.smoothScrollTo(t * PAGE_W, 0);
     }
 
@@ -292,13 +623,13 @@ public class Main extends Activity {
 
     void buildPages() {
         strip.removeAllViews(); dots.removeAllViews();
-        int per = 20, pages = Math.max(1, (shown.size() + per - 1) / per);
+        int cols = ci("cols", 4), rows = ci("rows", 5), per = cols * rows, pages = Math.max(1, (shown.size() + per - 1) / per);
         for (int p = 0; p < pages; p++) {
             GridLayout g = new GridLayout(this);
-            g.setColumnCount(4); g.setRowCount(5);
+            g.setColumnCount(cols); g.setRowCount(rows);
             for (int i = 0; i < per && p * per + i < shown.size(); i++) {
                 GridLayout.LayoutParams lp = new GridLayout.LayoutParams(
-                        GridLayout.spec(i / 4, GridLayout.FILL, 1f), GridLayout.spec(i % 4, GridLayout.FILL, 1f));
+                        GridLayout.spec(i / cols, GridLayout.FILL, 1f), GridLayout.spec(i % cols, GridLayout.FILL, 1f));
                 lp.width = 0; lp.height = 0;
                 g.addView(tile(shown.get(p * per + i), true), lp);
             }
@@ -309,6 +640,7 @@ public class Main extends Activity {
             dots.addView(dot, dl);
         }
         pager.scrollTo(0, 0);
+        page = 0;
         updateDots();
     }
 
@@ -400,10 +732,12 @@ public class Main extends Activity {
         i.setImageDrawable(folderIcon(f));
         t.addView(i, new LinearLayout.LayoutParams(ICON + 2 * PAD, ICON + 3 * PAD));
         TextView l = label(f.name);
+        l.setTextSize(ci("lsp", 12));
         l.setPadding(dp(2), dp(4), dp(2), 0);
         t.addView(l);
         t.setOnClickListener(v -> openFolder(f));
         t.setOnLongClickListener(v -> {
+            if (cb("lock", false)) { Toast.makeText(this, "Layout is locked", Toast.LENGTH_SHORT).show(); return true; }
             new AlertDialog.Builder(this).setTitle(f.name).setItems(new String[]{"Delete folder"}, (dlg, w) -> {
                 List<Folder> fs = folders();
                 for (Iterator<Folder> it = fs.iterator(); it.hasNext();) if (it.next().name.equals(f.name)) it.remove();
@@ -444,6 +778,7 @@ public class Main extends Activity {
             lp.width = 0;
             View t = tile(a, true);
             t.setOnLongClickListener(v -> {
+                if (cb("lock", false)) return true;
                 new AlertDialog.Builder(this).setTitle(a.name).setItems(new String[]{"Remove from folder"}, (dlg, w) -> {
                     unfolder(a); closeFolder(); refresh();
                 }).show();
@@ -458,6 +793,7 @@ public class Main extends Activity {
         box.addView(panel, pp);
         folderLayer.addView(box, new FrameLayout.LayoutParams(-1, -1));
         root.addView(folderLayer);
+        animateIn(box);
     }
 
     View tile(App a, boolean named) {
@@ -467,21 +803,33 @@ public class Main extends Activity {
         ImageView i = new ImageView(this);
         i.setImageDrawable(a.icon);
         t.addView(i, new LinearLayout.LayoutParams(ICON + 2 * PAD, ICON + 3 * PAD));
-        if (named) {
+        if (named && cb("labels", true)) {
             TextView l = label(a.name);
+            l.setTextSize(ci("lsp", 12));
             l.setPadding(dp(2), dp(4), dp(2), 0);
             t.addView(l);
         }
         t.setOnClickListener(v -> { record(a); startActivity(a.open); });
+        t.setOnTouchListener((v, e) -> {
+            int ac = e.getActionMasked();
+            if (cb("bounce", true)) {
+                if (ac == MotionEvent.ACTION_DOWN) v.animate().scaleX(.92f).scaleY(.92f).setDuration(90).start();
+                else if (ac == MotionEvent.ACTION_UP || ac == MotionEvent.ACTION_CANCEL) v.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+            }
+            return false;
+        });
         t.setOnLongClickListener(v -> {
+            if (cb("lock", false) && placed(a)) { Toast.makeText(this, "Layout is locked", Toast.LENGTH_SHORT).show(); return true; }
             new AlertDialog.Builder(this).setTitle(a.name)
-                .setItems(new String[]{"Add to home", "Add to dock", "Add to folder", "Remove"}, (dlg, w) -> {
+                .setItems(new String[]{"Add to home", "Add to dock", "Add to folder", "Remove", "App info", "Uninstall"}, (dlg, w) -> {
                     if (w == 2) { chooseFolder(a); return; }
+                    if (w == 4) { startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + a.pkg))); return; }
+                    if (w == 5) { startActivity(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + a.pkg))); return; }
                     unfolder(a);
                     Set<String> h = get("home"), k = get("dock");
                     if (w == 0) { h.add(a.id); k.remove(a.id); }
                     else if (w == 1) {
-                        if (k.size() >= 4 && !k.contains(a.id)) { Toast.makeText(this, "Dock is full", Toast.LENGTH_SHORT).show(); return; }
+                        if (k.size() >= ci("dockn", 4) && !k.contains(a.id)) { Toast.makeText(this, "Dock is full", Toast.LENGTH_SHORT).show(); return; }
                         k.add(a.id); h.remove(a.id);
                     } else { h.remove(a.id); k.remove(a.id); }
                     put("home", h); put("dock", k); refresh();
@@ -501,25 +849,28 @@ public class Main extends Activity {
         return Color.alpha(p) > 200 && lum > 235;
     }
 
-    Drawable shine(Drawable d) {
+    Drawable shine(Drawable d, String id) {
+        if (packRes != null) { Drawable pd = packIcon(d, id); if (pd != null) return pd; }
         int n = ICON, pad = PAD, tot = n + 2 * pad;
         Bitmap out = Bitmap.createBitmap(tot, n + 3 * pad, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
         c.translate(pad, pad);
+        double ex = ci("round", 62) / 100.0;
         Path shape = new Path();
         for (int k = 0; k < 360; k++) {
             double t = Math.toRadians(k), cs = Math.cos(t), sn = Math.sin(t);
-            float x = (float) (n / 2.0 * (1 + Math.copySign(Math.pow(Math.abs(cs), .62), cs)));
-            float y = (float) (n / 2.0 * (1 + Math.copySign(Math.pow(Math.abs(sn), .62), sn)));
+            float x = (float) (n / 2.0 * (1 + Math.copySign(Math.pow(Math.abs(cs), ex), cs)));
+            float y = (float) (n / 2.0 * (1 + Math.copySign(Math.pow(Math.abs(sn), ex), sn)));
             if (k == 0) shape.moveTo(x, y); else shape.lineTo(x, y);
         }
         shape.close();
         Paint sh = new Paint(Paint.ANTI_ALIAS_FLAG);
         sh.setColor(0xFF000000);
-        sh.setShadowLayer(pad * 0.9f, 0, pad * 0.55f, 0x88000000);
+        int shd = ci("shadow", 100);
+        sh.setShadowLayer(pad * 0.9f, 0, pad * 0.55f, Math.min(255, 0x88 * shd / 100) << 24);
         c.drawPath(shape, sh);
         Paint ed = new Paint(Paint.ANTI_ALIAS_FLAG);
-        ed.setColor(0x66000000);
+        ed.setColor(Math.min(255, 0x66 * shd / 100) << 24);
         c.save(); c.translate(0, pad * 0.3f); c.drawPath(shape, ed); c.restore();
         c.save();
         c.clipPath(shape);
@@ -529,7 +880,7 @@ public class Main extends Activity {
             AdaptiveIconDrawable a = (AdaptiveIconDrawable) d;
             Drawable bg = a.getBackground(), fg = a.getForeground();
             int e = n / 4;
-            if (light(bg)) c.drawRect(0, 0, n, n, tile);
+            if (cb("gtile", true) && light(bg)) c.drawRect(0, 0, n, n, tile);
             else if (bg != null) { bg.setBounds(-e, -e, n + e, n + e); bg.draw(c); }
             if (fg != null) { fg.setBounds(-e, -e, n + e, n + e); fg.draw(c); }
         } else {
@@ -539,9 +890,10 @@ public class Main extends Activity {
         }
         Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         rim.setStyle(Paint.Style.STROKE);
-        rim.setStrokeWidth(dp(1) * 1.6f);
+        rim.setStrokeWidth(dp(1) * 2.2f);
+        rim.setMaskFilter(new BlurMaskFilter(dp(1) * 0.8f, BlurMaskFilter.Blur.NORMAL));
         rim.setShader(new LinearGradient(0, 0, 0, n,
-                new int[]{0xAAFFFFFF, 0x22FFFFFF, 0x66000000}, null, Shader.TileMode.CLAMP));
+                new int[]{(Math.min(255, 0x99 * ci("shine", 100) / 100) << 24) | 0xFFFFFF, (Math.min(255, 0x26 * ci("shine", 100) / 100) << 24) | 0xFFFFFF, 0x66000000}, null, Shader.TileMode.CLAMP));
         c.drawPath(shape, rim);
         c.restore();
         return new BitmapDrawable(getResources(), out);
