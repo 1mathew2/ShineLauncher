@@ -1,6 +1,7 @@
 package com.shine.launcher;
 
 import android.app.Activity;
+import android.appwidget.*;
 import android.app.AlertDialog;
 import android.content.*;
 import android.content.pm.*;
@@ -28,10 +29,16 @@ public class Main extends Activity {
     HorizontalScrollView pager;
     int PAGE_W, startPage, page;
     GridView hg;
+    int insetTop, insetBottom, pendingWidget = -1;
+    boolean editing;
+    LinearLayout editBar, widgetBox;
+    TextView doneBtn;
+    AppWidgetManager awm;
+    AppWidgetHost host;
     LinearLayout dragBar;
     ValueAnimator pa;
     final Handler hnd = new Handler(Looper.getMainLooper());
-    final Runnable lpRun = () -> openSettings();
+    final Runnable lpRun = () -> enterEdit();
     float lx, ly;
     static class Pager extends HorizontalScrollView {
         Pager(Context c) { super(c); }
@@ -76,10 +83,17 @@ public class Main extends Activity {
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         if (android.os.Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
         View dv = getWindow().getDecorView();
-        dv.setSystemUiVisibility(dv.getSystemUiVisibility() & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        dv.setSystemUiVisibility((dv.getSystemUiVisibility() | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION) & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        awm = AppWidgetManager.getInstance(this);
+        host = new AppWidgetHost(this, 1024);
         root = new FrameLayout(this);
         PAGE_W = getResources().getDisplayMetrics().widthPixels - dp(28);
-        root.setFitsSystemWindows(true);
+        root.setOnApplyWindowInsetsListener((v, ins) -> {
+            insetTop = ins.getSystemWindowInsetTop();
+            insetBottom = ins.getSystemWindowInsetBottom();
+            applyInsets();
+            return ins;
+        });
 
         home = column();
         home.setPadding(dp(14), dp(14), dp(14), dp(10));
@@ -93,6 +107,8 @@ public class Main extends Activity {
         bp.setMargins(dp(8), dp(4), dp(8), dp(20));
         home.addView(bar, bp);
 
+        widgetBox = column();
+        home.addView(widgetBox);
         empty = label("Long-press an app in All apps to add it here");
         empty.setTextSize(13); empty.setTextColor(0x99FFFFFF);
         home.addView(empty);
@@ -109,7 +125,7 @@ public class Main extends Activity {
         };
         hg.setAdapter(homeAdapter);
         home.addView(hg, new LinearLayout.LayoutParams(-1, 0, 1));
-        View.OnLongClickListener open = v -> { openSettings(); return true; };
+        View.OnLongClickListener open = v -> { enterEdit(); return true; };
         hg.setOnLongClickListener(open); home.setOnLongClickListener(open);
         bar.setOnLongClickListener(open); empty.setOnLongClickListener(open);
 
@@ -169,6 +185,33 @@ public class Main extends Activity {
         dragBar.setVisibility(View.GONE);
         root.addView(dragBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         root.setOnDragListener(this::onDrag);
+        editBar = new LinearLayout(this);
+        editBar.setGravity(Gravity.CENTER);
+        editBar.setVisibility(View.GONE);
+        String[] en = {"Wallpaper", "Effects", "Widgets", "Settings"};
+        for (int i = 0; i < 4; i++) {
+            final int k = i;
+            LinearLayout it = column();
+            it.setGravity(Gravity.CENTER);
+            Glyph g = new Glyph(this, i);
+            g.setBackground(pill(0x66222428, 60));
+            it.addView(g, new LinearLayout.LayoutParams(dp(60), dp(60)));
+            TextView l = label(en[i]);
+            l.setTextSize(13); l.setPadding(0, dp(8), 0, 0);
+            it.addView(l);
+            it.setOnClickListener(v -> editAction(k));
+            editBar.addView(it, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        root.addView(editBar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        doneBtn = new TextView(this);
+        doneBtn.setText("Done"); doneBtn.setTextColor(Color.WHITE); doneBtn.setTextSize(17);
+        doneBtn.setBackground(pill(0xFF2B6BFF, 26));
+        doneBtn.setPadding(dp(26), dp(12), dp(26), dp(12));
+        doneBtn.setVisibility(View.GONE);
+        doneBtn.setOnClickListener(v -> exitEdit());
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+        dlp.rightMargin = dp(20);
+        root.addView(doneBtn, dlp);
         setContentView(root);
         IntentFilter pf = new IntentFilter();
         pf.addAction(Intent.ACTION_PACKAGE_ADDED); pf.addAction(Intent.ACTION_PACKAGE_REMOVED);
@@ -189,13 +232,18 @@ public class Main extends Activity {
         loadPack();
         styleChrome();
         showDrawer(false);
+        buildWidgets();
+        root.requestApplyInsets();
     }
+
+    @Override protected void onStart() { super.onStart(); host.startListening(); }
+    @Override protected void onStop() { super.onStop(); host.stopListening(); }
 
     @Override protected void onDestroy() { super.onDestroy(); unregisterReceiver(pkgs); }
 
     @Override protected void onResume() { super.onResume(); load(); }
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); closeFolder(); showDrawer(false); }
-    @Override public void onBackPressed() { if (settingsLayer != null) closeSettings(); else if (folderLayer != null) closeFolder(); else showDrawer(false); }
+    @Override public void onBackPressed() { if (settingsLayer != null) closeSettings(); else if (folderLayer != null) closeFolder(); else if (editing) exitEdit(); else showDrawer(false); }
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         if (drawer.getVisibility() == View.VISIBLE) {
@@ -249,9 +297,11 @@ public class Main extends Activity {
     }
 
     void showDrawer(boolean on) {
+        if (on && editing) exitEdit();
         home.setVisibility(on ? View.GONE : View.VISIBLE);
         drawer.setVisibility(on ? View.VISIBLE : View.GONE);
         if (on) animateIn(drawer);
+        drawerBg();
         if (!on) search.setText("");
     }
 
@@ -383,6 +433,156 @@ public class Main extends Activity {
         empty.setVisibility(homeItems.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
+    void applyInsets() {
+        home.setPadding(dp(14), dp(14) + insetTop, dp(14), dp(10) + insetBottom);
+        drawer.setPadding(dp(14), dp(24) + insetTop, dp(14), dp(10) + insetBottom);
+        dragBar.setPadding(0, insetTop, 0, 0);
+        editBar.setPadding(dp(16), 0, dp(16), dp(28) + insetBottom);
+        FrameLayout.LayoutParams l = (FrameLayout.LayoutParams) doneBtn.getLayoutParams();
+        l.topMargin = insetTop + dp(24);
+        doneBtn.setLayoutParams(l);
+    }
+
+    void drawerBg() {
+        int m = ci("dbg", 2);
+        drawer.setBackgroundColor(m == 0 ? 0xFF16171B : m == 1 ? 0x66000000 : 0x77000000);
+        boolean on = drawer.getVisibility() == View.VISIBLE;
+        if (android.os.Build.VERSION.SDK_INT >= 31) getWindow().setBackgroundBlurRadius(on && m == 2 ? dp(40) : 0);
+    }
+
+    void enterEdit() {
+        if (editing || settingsLayer != null || folderLayer != null || drawer.getVisibility() == View.VISIBLE) return;
+        editing = true;
+        editBar.setVisibility(View.VISIBLE);
+        doneBtn.setVisibility(View.VISIBLE);
+        dock.setVisibility(View.INVISIBLE);
+        animateIn(editBar);
+    }
+
+    void exitEdit() {
+        editing = false;
+        editBar.setVisibility(View.GONE);
+        doneBtn.setVisibility(View.GONE);
+        dock.setVisibility(View.VISIBLE);
+    }
+
+    void editAction(int k) {
+        if (k == 0) startActivity(Intent.createChooser(new Intent(Intent.ACTION_SET_WALLPAPER), "Set wallpaper"));
+        else if (k == 2) pickWidget();
+        else openSettings();
+    }
+
+    class Glyph extends View {
+        final int type;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Glyph(Context c, int t) {
+            super(c);
+            type = t;
+            p.setStyle(Paint.Style.STROKE); p.setColor(Color.WHITE);
+            p.setStrokeWidth(dp(2)); p.setStrokeCap(Paint.Cap.ROUND);
+        }
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), m = w * 0.28f, u = dp(4);
+            RectF r = new RectF(m, m, w - m, w - m);
+            if (type == 0) {
+                c.drawRoundRect(r, u, u, p);
+                c.drawLine(r.left, r.bottom - r.height() * 0.3f, r.centerX(), r.centerY(), p);
+                c.drawLine(r.centerX(), r.centerY(), r.right, r.bottom - r.height() * 0.2f, p);
+            } else if (type == 1) {
+                float rad = w * 0.15f;
+                c.drawCircle(w / 2, w / 2 - rad * 0.7f, rad, p);
+                c.drawCircle(w / 2 - rad * 0.8f, w / 2 + rad * 0.6f, rad, p);
+                c.drawCircle(w / 2 + rad * 0.8f, w / 2 + rad * 0.6f, rad, p);
+            } else if (type == 2) {
+                float g = w * 0.03f, cw = (r.width() - g) / 2;
+                for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++)
+                    c.drawRoundRect(new RectF(r.left + j * (cw + g), r.top + i * (cw + g), r.left + j * (cw + g) + cw, r.top + i * (cw + g) + cw), u, u, p);
+            } else {
+                Path hx = new Path();
+                for (int i = 0; i < 6; i++) {
+                    double t = Math.toRadians(60 * i - 30);
+                    float x = (float) (w / 2 + r.width() / 2 * Math.cos(t)), y = (float) (w / 2 + r.width() / 2 * Math.sin(t));
+                    if (i == 0) hx.moveTo(x, y); else hx.lineTo(x, y);
+                }
+                hx.close();
+                c.drawPath(hx, p);
+                c.drawCircle(w / 2, w / 2, w * 0.1f, p);
+            }
+        }
+    }
+
+    void pickWidget() {
+        List<AppWidgetProviderInfo> ps = awm.getInstalledProviders();
+        List<String> names = new ArrayList<>();
+        PackageManager pm = getPackageManager();
+        for (AppWidgetProviderInfo i : ps) names.add(i.loadLabel(pm));
+        new AlertDialog.Builder(this).setTitle("Add widget")
+            .setItems(names.toArray(new String[0]), (d, w) -> addWidget(ps.get(w))).show();
+    }
+
+    void addWidget(AppWidgetProviderInfo info) {
+        pendingWidget = host.allocateAppWidgetId();
+        if (awm.bindAppWidgetIdIfAllowed(pendingWidget, info.provider)) configureOrAdd(info);
+        else {
+            Intent i = new Intent(AppWidgetManager.ACTION_APPWIDGET_BIND);
+            i.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidget);
+            i.putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider);
+            startActivityForResult(i, 11);
+        }
+    }
+
+    void configureOrAdd(AppWidgetProviderInfo info) {
+        if (info != null && info.configure != null) host.startAppWidgetConfigureActivityForResult(this, pendingWidget, 0, 12, null);
+        else saveWidget(pendingWidget);
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != 11 && req != 12) return;
+        if (res != RESULT_OK) { if (pendingWidget >= 0) host.deleteAppWidgetId(pendingWidget); pendingWidget = -1; return; }
+        if (req == 11) configureOrAdd(awm.getAppWidgetInfo(pendingWidget));
+        else saveWidget(pendingWidget);
+    }
+
+    void saveWidget(int id) {
+        String raw = getPreferences(0).getString("widgets", "");
+        getPreferences(0).edit().putString("widgets", raw.isEmpty() ? "" + id : raw + "," + id).apply();
+        pendingWidget = -1;
+        buildWidgets();
+    }
+
+    void removeWidget(int id) {
+        host.deleteAppWidgetId(id);
+        List<String> l = new ArrayList<>(Arrays.asList(getPreferences(0).getString("widgets", "").split(",")));
+        l.remove("" + id); l.remove("");
+        getPreferences(0).edit().putString("widgets", TextUtils.join(",", l)).apply();
+        buildWidgets();
+    }
+
+    void buildWidgets() {
+        widgetBox.removeAllViews();
+        String raw = getPreferences(0).getString("widgets", "");
+        if (raw.isEmpty()) return;
+        for (String sid : raw.split(",")) {
+            final int id = Integer.parseInt(sid);
+            AppWidgetProviderInfo info = awm.getAppWidgetInfo(id);
+            if (info == null) continue;
+            AppWidgetHostView hv = host.createView(this, id, info);
+            hv.setAppWidget(id, info);
+            int h = Math.min(dp(300), Math.max(dp(90), info.minHeight));
+            float dn = getResources().getDisplayMetrics().density;
+            int wd = (int) (PAGE_W / dn), hd = (int) (h / dn);
+            hv.updateAppWidgetSize(null, wd, hd, wd, hd);
+            hv.setOnLongClickListener(v -> {
+                new AlertDialog.Builder(this).setTitle("Widget").setItems(new String[]{"Remove widget"}, (dlg, w) -> removeWidget(id)).show();
+                return true;
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, h);
+            lp.bottomMargin = dp(12);
+            widgetBox.addView(hv, lp);
+        }
+    }
+
     boolean onTile(float x, float y) {
         Rect r = new Rect();
         for (int i = 0; i < hg.getChildCount(); i++)
@@ -462,6 +662,7 @@ public class Main extends Activity {
         hg.setNumColumns(ci("cols", 4));
         loadPack();
         styleChrome();
+        drawerBg();
         load();
     }
 
@@ -640,7 +841,7 @@ public class Main extends Activity {
         settingsLayer.setClickable(true);
         ScrollView sv = new ScrollView(this);
         LinearLayout col = column();
-        col.setPadding(dp(22), dp(28), dp(22), dp(28));
+        col.setPadding(dp(22), dp(28) + insetTop, dp(22), dp(28) + insetBottom);
         TextView title = label("Launcher settings");
         title.setTextSize(26); title.setGravity(Gravity.START); title.setPadding(0, 0, 0, dp(16));
         col.addView(title);
@@ -668,6 +869,8 @@ public class Main extends Activity {
         col.addView(choice("Sort", "sort", new String[]{"A to Z", "Most used", "Newest first"}, 0));
         col.addView(toggle("Recent apps", "recents", true));
         col.addView(action("Hidden apps...", () -> openHidden()));
+        col.addView(choice("Drawer background", "dbg", new String[]{"Dark", "Wallpaper", "Wallpaper blurred"}, 2));
+        col.addView(action("Add widget...", () -> pickWidget()));
         col.addView(header("ANIMATION"));
         col.addView(choice("Style", "anim", new String[]{"Slide up", "Fade", "Zoom", "None"}, 0));
         col.addView(seek("Speed (ms)", "aspeed", 100, 500, 220, ""));
@@ -889,7 +1092,7 @@ public class Main extends Activity {
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         TextView title = label(f.name);
         title.setTextSize(34);
-        title.setPadding(0, dp(48), 0, dp(40));
+        title.setPadding(0, dp(48) + insetTop, 0, dp(40));
         box.addView(title);
         LinearLayout panel = column();
         panel.setBackground(pill(0xFF141418, 36));
@@ -977,6 +1180,27 @@ public class Main extends Activity {
         return t;
     }
 
+    Rect solidBox(Drawable dr, boolean allowFull) {
+        int S = 96;
+        Bitmap b = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888);
+        Rect old = dr.copyBounds();
+        dr.setBounds(0, 0, S, S);
+        dr.draw(new Canvas(b));
+        dr.setBounds(old);
+        int[] px = new int[S * S];
+        b.getPixels(px, 0, S, 0, 0, S, S);
+        int x0 = S, y0 = S, x1 = -1, y1 = -1;
+        for (int y = 0; y < S; y++) for (int x = 0; x < S; x++)
+            if ((px[y * S + x] >>> 24) > 30) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+        if (x1 < 0) return null;
+        int w = x1 - x0 + 1, h = y1 - y0 + 1, solid = 0;
+        for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) if ((px[y * S + x] >>> 24) > 230) solid++;
+        float frac = solid / (float) (w * h), asp = w / (float) h;
+        if (frac > 0.82f && asp > 0.85f && asp < 1.18f && w > S * 0.35f && (allowFull || w < S * 0.92f))
+            return new Rect(x0, y0, x1 + 1, y1 + 1);
+        return null;
+    }
+
     boolean light(Drawable bg) {
         if (bg == null) return false;
         Bitmap b = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
@@ -1014,7 +1238,17 @@ public class Main extends Activity {
         c.clipPath(shape);
         Paint tile = new Paint();
         tile.setShader(new LinearGradient(0, 0, 0, n, 0xFFEFEFF2, 0xFFD2D3D8, Shader.TileMode.CLAMP));
+        Rect sb = null;
+        Drawable solid = null;
         if (d instanceof AdaptiveIconDrawable) {
+            Drawable f0 = ((AdaptiveIconDrawable) d).getForeground();
+            if (f0 != null) { sb = solidBox(f0, false); solid = f0; }
+        } else { sb = solidBox(d, true); solid = d; }
+        if (sb != null) {
+            float sx = n / (float) sb.width(), sy = n / (float) sb.height();
+            solid.setBounds((int) (-sb.left * sx), (int) (-sb.top * sy), (int) ((96 - sb.left) * sx), (int) ((96 - sb.top) * sy));
+            solid.draw(c);
+        } else if (d instanceof AdaptiveIconDrawable) {
             AdaptiveIconDrawable a = (AdaptiveIconDrawable) d;
             Drawable bg = a.getBackground(), fg = a.getForeground();
             int e = n / 4;
