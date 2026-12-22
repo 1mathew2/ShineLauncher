@@ -9,6 +9,10 @@ import android.graphics.*;
 import android.graphics.drawable.*;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.animation.ValueAnimator;
+import android.view.animation.DecelerateInterpolator;
 import android.provider.MediaStore;
 import android.text.*;
 import android.view.*;
@@ -24,6 +28,15 @@ public class Main extends Activity {
     HorizontalScrollView pager;
     int PAGE_W, startPage, page;
     GridView hg;
+    LinearLayout dragBar;
+    ValueAnimator pa;
+    final Handler hnd = new Handler(Looper.getMainLooper());
+    final Runnable lpRun = () -> openSettings();
+    float lx, ly;
+    static class Pager extends HorizontalScrollView {
+        Pager(Context c) { super(c); }
+        @Override public void fling(int velocityX) { }
+    }
     TextView bar;
     GestureDetector gd;
     ScaleGestureDetector sgd;
@@ -59,6 +72,11 @@ public class Main extends Activity {
         super.onCreate(b);
         ICON = (int) (getResources().getDisplayMetrics().widthPixels * ci("iconpct", 16) / 100f);
         PAD = ICON / 12;
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        if (android.os.Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+        View dv = getWindow().getDecorView();
+        dv.setSystemUiVisibility(dv.getSystemUiVisibility() & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         root = new FrameLayout(this);
         PAGE_W = getResources().getDisplayMetrics().widthPixels - dp(28);
         root.setFitsSystemWindows(true);
@@ -86,7 +104,7 @@ public class Main extends Activity {
             public long getItemId(int i) { return i; }
             public View getView(int i, View old, ViewGroup p) {
                 Object o = homeItems.get(i);
-                return o instanceof App ? tile((App) o, true) : folderTile((Folder) o);
+                return o instanceof App ? tile((App) o, true, "home") : folderTile((Folder) o);
             }
         };
         hg.setAdapter(homeAdapter);
@@ -113,7 +131,7 @@ public class Main extends Activity {
         LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2);
         rp.bottomMargin = dp(14);
         drawer.addView(recentCard, rp);
-        pager = new HorizontalScrollView(this);
+        pager = new Pager(this);
         pager.setHorizontalScrollBarEnabled(false);
         pager.setOverScrollMode(View.OVER_SCROLL_NEVER);
         pager.setFillViewport(true);
@@ -141,6 +159,16 @@ public class Main extends Activity {
         });
 
         root.addView(home); root.addView(drawer);
+        dragBar = new LinearLayout(this);
+        dragBar.setBackgroundColor(0xEE000000);
+        TextView rm = label("Remove"), inf = label("App info");
+        rm.setTextSize(15); inf.setTextSize(15);
+        rm.setPadding(0, dp(24), 0, dp(24)); inf.setPadding(0, dp(24), 0, dp(24));
+        dragBar.addView(rm, new LinearLayout.LayoutParams(0, -2, 1));
+        dragBar.addView(inf, new LinearLayout.LayoutParams(0, -2, 1));
+        dragBar.setVisibility(View.GONE);
+        root.addView(dragBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        root.setOnDragListener(this::onDrag);
         setContentView(root);
         IntentFilter pf = new IntentFilter();
         pf.addAction(Intent.ACTION_PACKAGE_ADDED); pf.addAction(Intent.ACTION_PACKAGE_REMOVED);
@@ -173,6 +201,7 @@ public class Main extends Activity {
         if (drawer.getVisibility() == View.VISIBLE) {
             int act = e.getActionMasked();
             if (act == MotionEvent.ACTION_DOWN) {
+                if (pa != null) pa.cancel();
                 if (vt != null) vt.recycle();
                 vt = VelocityTracker.obtain();
                 startPage = page;
@@ -187,6 +216,14 @@ public class Main extends Activity {
         }
         if (home.getVisibility() == View.VISIBLE && folderLayer == null && settingsLayer == null) {
             gd.onTouchEvent(e); sgd.onTouchEvent(e);
+            int ac = e.getActionMasked();
+            if (ac == MotionEvent.ACTION_DOWN) {
+                lx = e.getRawX(); ly = e.getRawY();
+                hnd.removeCallbacks(lpRun);
+                if (!onTile(lx, ly)) hnd.postDelayed(lpRun, ViewConfiguration.getLongPressTimeout() + 150);
+            } else if (ac == MotionEvent.ACTION_MOVE) {
+                if (Math.hypot(e.getRawX() - lx, e.getRawY() - ly) > dp(12)) hnd.removeCallbacks(lpRun);
+            } else if (ac == MotionEvent.ACTION_UP || ac == MotionEvent.ACTION_CANCEL) hnd.removeCallbacks(lpRun);
         }
         if (e.getAction() == MotionEvent.ACTION_DOWN) downY = e.getY();
         if (e.getAction() == MotionEvent.ACTION_UP && home.getVisibility() == View.VISIBLE
@@ -320,19 +357,98 @@ public class Main extends Activity {
     Set<String> get(String k) { return new HashSet<>(getPreferences(0).getStringSet(k, new HashSet<>())); }
     void put(String k, Set<String> s) { getPreferences(0).edit().putStringSet(k, s).apply(); }
 
+    List<App> ordered(Set<String> ids, String key, List<App> named) {
+        List<App> out = new ArrayList<>();
+        String raw = getPreferences(0).getString(key, "");
+        if (!raw.isEmpty()) for (String id : raw.split(",")) {
+            App x = byId(id);
+            if (x != null && ids.contains(id) && !out.contains(x)) out.add(x);
+        }
+        for (App x : named) if (ids.contains(x.id) && !out.contains(x)) out.add(x);
+        return out;
+    }
+
     void refresh() {
         Set<String> h = get("home"), d = get("dock");
         homeApps.clear(); homeItems.clear();
         dock.removeAllViews();
-        homeItems.addAll(folders());
         List<App> named = new ArrayList<>(all);
         named.sort((x, y) -> x.name.compareToIgnoreCase(y.name));
-        for (App a : named) {
-            if (h.contains(a.id)) { homeApps.add(a); homeItems.add(a); }
-            if (d.contains(a.id)) dock.addView(tile(a, false), new LinearLayout.LayoutParams(0, -2, 1));
-        }
+        homeApps.addAll(ordered(h, "hord", named));
+        homeItems.addAll(folders());
+        homeItems.addAll(homeApps);
+        for (App a : ordered(d, "dord", named))
+            dock.addView(tile(a, false, "dock"), new LinearLayout.LayoutParams(0, -2, 1));
         homeAdapter.notifyDataSetChanged();
         empty.setVisibility(homeItems.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    boolean onTile(float x, float y) {
+        Rect r = new Rect();
+        for (int i = 0; i < hg.getChildCount(); i++)
+            if (hg.getChildAt(i).getGlobalVisibleRect(r) && r.contains((int) x, (int) y)) return true;
+        for (int i = 0; i < dock.getChildCount(); i++)
+            if (dock.getChildAt(i).getGlobalVisibleRect(r) && r.contains((int) x, (int) y)) return true;
+        return false;
+    }
+
+    boolean onDrag(View v, DragEvent e) {
+        Object ls = e.getLocalState();
+        if (!(ls instanceof Object[])) return false;
+        App a = (App) ((Object[]) ls)[0];
+        switch (e.getAction()) {
+            case DragEvent.ACTION_DRAG_STARTED: dragBar.setVisibility(View.VISIBLE); return true;
+            case DragEvent.ACTION_DRAG_ENDED: dragBar.setVisibility(View.GONE); return true;
+            case DragEvent.ACTION_DROP: {
+                int[] loc = new int[2];
+                root.getLocationOnScreen(loc);
+                drop(a, loc[0] + e.getX(), loc[1] + e.getY());
+                return true;
+            }
+            default: return true;
+        }
+    }
+
+    void drop(App a, float sx, float sy) {
+        int[] bl = new int[2];
+        dragBar.getLocationOnScreen(bl);
+        if (sy < bl[1] + dragBar.getHeight()) {
+            if (sx < root.getWidth() / 2f) {
+                Set<String> h = get("home"), k = get("dock");
+                h.remove(a.id); k.remove(a.id);
+                put("home", h); put("dock", k);
+            } else startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + a.pkg)));
+            refresh();
+            return;
+        }
+        Rect r = new Rect(), cr = new Rect();
+        boolean toDock = dock.getGlobalVisibleRect(r) && r.contains((int) sx, (int) sy);
+        String before = null;
+        if (toDock) {
+            for (int i = 0; i < dock.getChildCount(); i++)
+                if (dock.getChildAt(i).getGlobalVisibleRect(cr) && sx < cr.centerX()) { before = (String) dock.getChildAt(i).getTag(); break; }
+        } else {
+            for (int i = 0; i < hg.getChildCount(); i++)
+                if (hg.getChildAt(i).getGlobalVisibleRect(cr) && cr.contains((int) sx, (int) sy)) { before = (String) hg.getChildAt(i).getTag(); break; }
+        }
+        Set<String> h = get("home"), k = get("dock");
+        boolean wasDock = k.contains(a.id);
+        if (toDock && !wasDock && k.size() >= ci("dockn", 4)) {
+            Toast.makeText(this, "Dock is full", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<String> ord = new ArrayList<>();
+        if (toDock) for (int i = 0; i < dock.getChildCount(); i++) ord.add((String) dock.getChildAt(i).getTag());
+        else for (App x : homeApps) ord.add(x.id);
+        ord.remove(a.id);
+        int idx = before == null ? -1 : ord.indexOf(before);
+        if (idx >= 0) ord.add(idx, a.id); else ord.add(a.id);
+        unfolder(a);
+        h.remove(a.id); k.remove(a.id);
+        if (toDock) k.add(a.id); else h.add(a.id);
+        put("home", h); put("dock", k);
+        getPreferences(0).edit().putString(toDock ? "dord" : "hord", TextUtils.join(",", ord)).apply();
+        refresh();
     }
 
     SharedPreferences cfg() { return getSharedPreferences("cfg", 0); }
@@ -612,13 +728,24 @@ public class Main extends Activity {
         else if (vx > 300 || delta < -PAGE_W * 0.12f) t = startPage - 1;
         t = Math.max(0, Math.min(t, strip.getChildCount() - 1));
         page = t;
-        pager.smoothScrollTo(t * PAGE_W, 0);
+        if (pa != null) pa.cancel();
+        pa = ValueAnimator.ofInt(pager.getScrollX(), t * PAGE_W);
+        pa.setDuration(340);
+        pa.setInterpolator(new DecelerateInterpolator(2.2f));
+        pa.addUpdateListener(an -> pager.scrollTo((Integer) an.getAnimatedValue(), 0));
+        pa.start();
     }
 
     void updateDots() {
         int p = Math.round(pager.getScrollX() / (float) PAGE_W);
         for (int i = 0; i < dots.getChildCount(); i++)
             dots.getChildAt(i).setBackground(pill(i == p ? 0xFFFFFFFF : 0x55FFFFFF, 20));
+        for (int i = 0; i < strip.getChildCount(); i++) {
+            float off = Math.min(1f, Math.abs(i * (float) PAGE_W - pager.getScrollX()) / PAGE_W);
+            View pg = strip.getChildAt(i);
+            pg.setAlpha(1f - 0.4f * off);
+            pg.setScaleX(1f - 0.08f * off); pg.setScaleY(1f - 0.08f * off);
+        }
     }
 
     void buildPages() {
@@ -726,6 +853,7 @@ public class Main extends Activity {
 
     View folderTile(Folder f) {
         LinearLayout t = column();
+        t.setTag("f:" + f.name);
         t.setGravity(Gravity.CENTER);
         t.setPadding(0, 0, 0, dp(2));
         ImageView i = new ImageView(this);
@@ -796,8 +924,11 @@ public class Main extends Activity {
         animateIn(box);
     }
 
-    View tile(App a, boolean named) {
+    View tile(App a, boolean named) { return tile(a, named, "drawer"); }
+
+    View tile(App a, boolean named, String src) {
         LinearLayout t = column();
+        t.setTag(a.id);
         t.setGravity(Gravity.CENTER);
         t.setPadding(0, 0, 0, dp(2));
         ImageView i = new ImageView(this);
@@ -819,6 +950,13 @@ public class Main extends Activity {
             return false;
         });
         t.setOnLongClickListener(v -> {
+            if (src.equals("home") || src.equals("dock")) {
+                if (cb("lock", false)) Toast.makeText(this, "Layout is locked", Toast.LENGTH_SHORT).show();
+                else {
+                    v.startDragAndDrop(ClipData.newPlainText("id", a.id), new View.DragShadowBuilder(v), new Object[]{a, src}, 0);
+                }
+                return true;
+            }
             if (cb("lock", false) && placed(a)) { Toast.makeText(this, "Layout is locked", Toast.LENGTH_SHORT).show(); return true; }
             new AlertDialog.Builder(this).setTitle(a.name)
                 .setItems(new String[]{"Add to home", "Add to dock", "Add to folder", "Remove", "App info", "Uninstall"}, (dlg, w) -> {
