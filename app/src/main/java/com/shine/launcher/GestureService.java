@@ -2,6 +2,7 @@ package com.shine.launcher;
 
 import android.accessibilityservice.AccessibilityService;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -22,6 +23,11 @@ public class GestureService extends AccessibilityService {
         rebuild();
     }
 
+    @Override public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        rebuild();
+    }
+
     void global(int action) { performGlobalAction(action); }
 
     void clear() {
@@ -37,10 +43,10 @@ public class GestureService extends AccessibilityService {
         int h = getResources().getDisplayMetrics().heightPixels;
         int id = getResources().getIdentifier("navigation_bar_height", "dimen", "android");
         int nav = id > 0 ? getResources().getDimensionPixelSize(id) : 0;
-        if (c.getBoolean("sgbottom", true)) add(0, Gravity.BOTTOM, -1, (int) (22 * d), nav);
+        if (c.getBoolean("sgbottom", true)) add(0, Gravity.BOTTOM, -1, (int) (16 * d), nav);
         if (c.getBoolean("sgback", true)) {
-            add(1, Gravity.LEFT | Gravity.CENTER_VERTICAL, (int) (14 * d), (int) (h * 0.55f), 0);
-            add(2, Gravity.RIGHT | Gravity.CENTER_VERTICAL, (int) (14 * d), (int) (h * 0.55f), 0);
+            add(1, Gravity.LEFT | Gravity.CENTER_VERTICAL, (int) (10 * d), (int) (h * 0.45f), 0);
+            add(2, Gravity.RIGHT | Gravity.CENTER_VERTICAL, (int) (10 * d), (int) (h * 0.45f), 0);
         }
     }
 
