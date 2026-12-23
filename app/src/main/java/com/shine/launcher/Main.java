@@ -866,7 +866,7 @@ public class Main extends Activity {
         Drawable prev = null;
         PackageManager pm = getPackageManager();
         try { prev = info.loadPreviewImage(this, getResources().getDisplayMetrics().densityDpi); } catch (Throwable t) { }
-        if (prev == null) { try { prev = info.loadIcon(this); } catch (Throwable t) { } }
+        if (prev == null) { try { prev = info.loadIcon(this, getResources().getDisplayMetrics().densityDpi); } catch (Throwable t) { } }
         if (prev == null) {
             try { prev = pm.getApplicationIcon(info.provider.getPackageName()); } catch (Throwable t) { }
         }
