@@ -600,8 +600,8 @@ public class Main extends Activity {
                 hnd.post(() -> {
                     if (isFinishing() || gen != iconGen) return;
                     prevIcons.put(id, out);
-                    App a = appById.get(id);
-                    if (a != null) { a.icon = out; a.iconLoaded = true; updateIconViews(id, out, true); }
+                    App target = appById.get(id);
+                    if (target != null) { target.icon = out; target.iconLoaded = true; updateIconViews(id, out, true); }
                     for (Folder f : folders()) {
                         if (f.ids.contains(id)) updateIconViews(folderKey(f), folderIcon(f), false);
                     }
